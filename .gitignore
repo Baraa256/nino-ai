@@ -1,0 +1,30 @@
+# Virtual environment
+.venv/
+venv/
+
+# API keys and secrets
+.env
+.env.*
+!.env.example
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Backup files
+*.bak
+
+# Logs
+*.log
+
+# IDE settings
+.vscode/
+.idea/
+
+# Testing cache
+.pytest_cache/
+.coverage
+
+# Local storage
+*.db
+*.sqlite3

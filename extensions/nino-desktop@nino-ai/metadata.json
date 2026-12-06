@@ -1,0 +1,7 @@
+{
+  "uuid": "nino-desktop@nino-ai",
+  "name": "Nino Desktop",
+  "description": "Wayland desktop management for Nino AI",
+  "shell-version": ["50"],
+  "version": 1
+}
