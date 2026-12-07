@@ -7,6 +7,10 @@ const INTERFACE = `
 <node>
   <interface name="org.gnome.Shell.Extensions.NinoDesktop">
 
+    <method name="GetPointer">
+      <arg type="s" direction="out" name="result"/>
+    </method>
+
     <method name="ListWorkspaces">
       <arg type="s" direction="out"/>
     </method>
@@ -142,6 +146,15 @@ export default class NinoDesktop extends Extension {
       window: String(windowId),
       fullscreen: enabled,
       status: 'requested'
+    });
+  }
+
+  GetPointer() {
+    const [x, y] = global.get_pointer();
+
+    return JSON.stringify({
+      x: x,
+      y: y
     });
   }
 }
