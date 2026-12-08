@@ -13,6 +13,7 @@
 static struct ei_device *devices[MAX_DEVICES];
 static uint32_t sequence = 0;
 static struct ei_device *held_buttons[3];
+static struct ei_device *held_keys[KEY_MAX + 1];
 
 static void add_device(struct ei_device *device) {
   for (int i = 0; i < MAX_DEVICES; i++) {
@@ -33,6 +34,11 @@ static void remove_device(struct ei_device *device) {
   for (int i = 0; i < 3; i++) {
     if (held_buttons[i] == device)
       held_buttons[i] = NULL;
+  }
+
+  for (int i = 0; i <= KEY_MAX; i++) {
+    if (held_keys[i] == device)
+      held_keys[i] = NULL;
   }
 
   for (int i = 0; i < MAX_DEVICES; i++) {
@@ -79,6 +85,13 @@ static bool process_events(struct ei *ei) {
               seat, EI_DEVICE_CAP_SCROLL)) {
           ei_seat_bind_capabilities(
             seat, EI_DEVICE_CAP_SCROLL, NULL
+          );
+        }
+
+        if (ei_seat_has_capability(
+              seat, EI_DEVICE_CAP_KEYBOARD)) {
+          ei_seat_bind_capabilities(
+            seat, EI_DEVICE_CAP_KEYBOARD, NULL
           );
         }
 
@@ -239,6 +252,58 @@ static bool scroll_pointer(
   return false;
 }
 
+static const char *keyboard_key(
+  struct ei *ei,
+  uint32_t key,
+  bool pressed
+) {
+  if (key == 0 || key > KEY_MAX)
+    return "INVALID";
+
+  if (pressed) {
+    if (held_keys[key])
+      return "ALREADY_PRESSED";
+
+    for (int i = 0; i < MAX_DEVICES; i++) {
+      struct ei_device *device = devices[i];
+
+      if (!device)
+        continue;
+
+      if (!ei_device_has_capability(
+            device, EI_DEVICE_CAP_KEYBOARD))
+        continue;
+
+      ei_device_keyboard_key(
+        device, key, true
+      );
+
+      ei_device_frame(device, ei_now(ei));
+
+      held_keys[key] = device;
+
+      return "OK";
+    }
+
+    return "UNAVAILABLE";
+  }
+
+  struct ei_device *device = held_keys[key];
+
+  if (!device)
+    return "NOT_PRESSED";
+
+  ei_device_keyboard_key(
+    device, key, false
+  );
+
+  ei_device_frame(device, ei_now(ei));
+
+  held_keys[key] = NULL;
+
+  return "OK";
+}
+
 int main(int argc, char **argv) {
   if (argc != 2)
     return 1;
@@ -340,6 +405,24 @@ int main(int argc, char **argv) {
               : "UNAVAILABLE"
           );
           break;
+
+          case 'K':
+            if (x <= 0 ||
+                x > KEY_MAX ||
+                trunc(x) != x ||
+                (y != 0 && y != 1)) {
+              puts("INVALID");
+              break;
+            }
+
+            puts(
+              keyboard_key(
+                ei,
+                (uint32_t)x,
+                y == 1
+              )
+            );
+            break;
 
         default:
           puts("INVALID");

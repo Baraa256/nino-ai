@@ -34,6 +34,155 @@ MOUSE_BUTTONS = {
   "middle": 274
 }
 
+KEY_CODES = {
+  "escape": 1,
+
+  "1": 2,
+  "2": 3,
+  "3": 4,
+  "4": 5,
+  "5": 6,
+  "6": 7,
+  "7": 8,
+  "8": 9,
+  "9": 10,
+  "0": 11,
+
+  "-": 12,
+  "=": 13,
+
+  "backspace": 14,
+  "tab": 15,
+
+  "q": 16,
+  "w": 17,
+  "e": 18,
+  "r": 19,
+  "t": 20,
+  "y": 21,
+  "u": 22,
+  "i": 23,
+  "o": 24,
+  "p": 25,
+
+  "[": 26,
+  "]": 27,
+
+  "enter": 28,
+  "ctrl": 29,
+
+  "a": 30,
+  "s": 31,
+  "d": 32,
+  "f": 33,
+  "g": 34,
+  "h": 35,
+  "j": 36,
+  "k": 37,
+  "l": 38,
+
+  ";": 39,
+  "'": 40,
+  "`": 41,
+
+  "shift": 42,
+  "\\": 43,
+
+  "z": 44,
+  "x": 45,
+  "c": 46,
+  "v": 47,
+  "b": 48,
+  "n": 49,
+  "m": 50,
+
+  ",": 51,
+  ".": 52,
+  "/": 53,
+
+  "right_shift": 54,
+  "alt": 56,
+  "space": 57,
+  "caps_lock": 58,
+
+  "f1": 59,
+  "f2": 60,
+  "f3": 61,
+  "f4": 62,
+  "f5": 63,
+  "f6": 64,
+  "f7": 65,
+  "f8": 66,
+  "f9": 67,
+  "f10": 68,
+
+  "num_lock": 69,
+  "scroll_lock": 70,
+
+  "f11": 87,
+  "f12": 88,
+
+  "right_ctrl": 97,
+  "print_screen": 99,
+  "right_alt": 100,
+
+  "home": 102,
+  "up": 103,
+  "page_up": 104,
+  "left": 105,
+  "right": 106,
+  "end": 107,
+  "down": 108,
+  "page_down": 109,
+  "insert": 110,
+  "delete": 111,
+
+  "super": 125,
+  "right_super": 126
+}
+
+KEY_ALIASES = {
+  "esc": "escape",
+  "return": "enter",
+  "control": "ctrl",
+  "left_ctrl": "ctrl",
+  "left_shift": "shift",
+  "left_alt": "alt",
+  "left_super": "super",
+  "windows": "super",
+  "win": "super",
+  "meta": "super",
+  "del": "delete",
+  "pgup": "page_up",
+  "pgdn": "page_down",
+  "spacebar": "space",
+  "capslock": "caps_lock"
+}
+
+SHIFTED_CHARACTERS = {
+  "!": "1",
+  "@": "2",
+  "#": "3",
+  "$": "4",
+  "%": "5",
+  "^": "6",
+  "&": "7",
+  "*": "8",
+  "(": "9",
+  ")": "0",
+  "_": "-",
+  "+": "=",
+  "{": "[",
+  "}": "]",
+  "|": "\\",
+  ":": ";",
+  '"': "'",
+  "<": ",",
+  ">": ".",
+  "?": "/",
+  "~": "`"
+}
+
 class DesktopSession:
   def __init__(self):
     self.bus = None
@@ -482,6 +631,233 @@ class DesktopSession:
         if index < count - 1:
           await asyncio.sleep(0.1)
 
+  async def perform_key_tap(
+    self,
+    code,
+    duration=0.05
+  ):
+    async with self.motion_lock:
+      await self._send_input("K", code, 1)
+
+      try:
+        await asyncio.sleep(duration)
+
+      finally:
+        await self._send_input("K", code, 0)
+
+  async def perform_typing(
+    self,
+    sequence,
+    interval
+  ):
+    shift = KEY_CODES["shift"]
+
+    async with self.motion_lock:
+      for code, requires_shift in sequence:
+        if requires_shift:
+          await self._send_input(
+            "K", shift, 1
+          )
+
+        try:
+          await self._send_input(
+            "K", code, 1
+          )
+
+          try:
+            await asyncio.sleep(0.01)
+
+          finally:
+            await self._send_input(
+              "K", code, 0
+            )
+
+        finally:
+          if requires_shift:
+            await self._send_input(
+              "K", shift, 0
+            )
+
+        await asyncio.sleep(interval)
+
+  async def perform_hotkey(
+    self,
+    codes,
+    duration=0.05
+  ):
+    pressed = []
+    cleanup_errors = []
+
+    async with self.motion_lock:
+      try:
+        for code in codes:
+          await self._send_input(
+            "K", code, 1
+          )
+
+          pressed.append(code)
+
+          await asyncio.sleep(0.02)
+
+        await asyncio.sleep(duration)
+
+      finally:
+        for code in reversed(pressed):
+          try:
+            await self._send_input(
+              "K", code, 0
+            )
+
+          except Exception as error:
+            cleanup_errors.append(error)
+
+        if cleanup_errors:
+          await self.close()
+
+          raise RuntimeError(
+            "Failed to release shortcut keys. "
+            "Desktop control session closed."
+          ) from cleanup_errors[0]
+
+  async def _move_pointer_verified(self, x, y):
+    await self._send_input("A", x, y)
+
+    for _ in range(10):
+      await asyncio.sleep(0.05)
+
+      position = await asyncio.to_thread(
+        get_mouse_position
+      )
+
+      if (
+        position["x"] == x and
+        position["y"] == y
+      ):
+        return
+
+    raise RuntimeError(
+      f"Mouse did not reach ({x}, {y})"
+    )
+
+  async def perform_click_at(
+    self,
+    x,
+    y,
+    button,
+    count=1
+  ):
+    async with self.motion_lock:
+      await self._move_pointer_verified(x, y)
+
+      for index in range(count):
+        await self._send_input(
+          "B", button, 1
+        )
+
+        try:
+          await asyncio.sleep(0.05)
+
+        finally:
+          try:
+            await self._send_input(
+              "B", button, 0
+            )
+
+          except Exception:
+            await self.close()
+            raise
+
+        if index < count - 1:
+          await asyncio.sleep(0.1)
+
+  async def _follow_mouse_path(
+    self,
+    points,
+    duration
+  ):
+    loop = asyncio.get_running_loop()
+
+    start_time = loop.time()
+
+    steps = len(points)
+
+    for index, (x, y) in enumerate(points, 1):
+      target_time = (
+        start_time + duration * index / steps
+      )
+
+      remaining = target_time - loop.time()
+
+      if remaining > 0:
+        await asyncio.sleep(remaining)
+
+      await self._send_input("A", x, y)
+
+  async def perform_drag(
+    self,
+    x1,
+    y1,
+    x2,
+    y2,
+    button,
+    duration,
+    relative=False
+  ):
+    async with self.motion_lock:
+      if x1 is None and y1 is None:
+        position = await asyncio.to_thread(
+          get_mouse_position
+        )
+
+        x1 = position["x"]
+        y1 = position["y"]
+
+      if relative:
+        x2 += x1
+        y2 += y1
+
+      points = await asyncio.to_thread(
+        generate_mouse_path,
+        x1, y1, x2, y2, duration
+      )
+
+      await self._move_pointer_verified(
+        x1, y1
+      )
+
+      await self._send_input(
+        "B", button, 1
+      )
+
+      try:
+        await asyncio.sleep(0.1)
+
+        await self._follow_mouse_path(
+          points,
+          duration
+        )
+
+        await self._move_pointer_verified(
+          x2, y2
+        )
+
+        await asyncio.sleep(0.1)
+
+      finally:
+        try:
+          await self._send_input(
+            "B", button, 0
+          )
+
+        except Exception:
+          await self.close()
+          raise
+
+      return {
+        "source": {"x": x1, "y": y1},
+        "destination": {"x": x2, "y": y2},
+        "status": "Drag operation submitted"
+      }
 
 desktop_session = DesktopSession()
 
@@ -528,7 +904,7 @@ def cleanup_desktop():
 
     desktop_session.thread.join(timeout=2)
 
-
+# MOUSE device actions.
 def get_mouse_position():
   result = call_nino_desktop("GetPointer")
 
@@ -796,5 +1172,491 @@ def scroll_right(amount=3):
 
   return scroll_mouse(amount, 0)
 
+# KEYBOARD device actions.
+def validate_key(key):
+  if not isinstance(key, str):
+    raise ValueError("Invalid keyboard key")
+
+  key = key.lower().strip()
+
+  key = KEY_ALIASES.get(key, key)
+
+  if key not in KEY_CODES:
+    raise ValueError(
+      f"Unsupported keyboard key: {key}"
+    )
+
+  return KEY_CODES[key]
+
+
+def list_supported_keys():
+  return {
+    "keys": sorted(KEY_CODES.keys()),
+    "aliases": KEY_ALIASES.copy(),
+    "total": len(KEY_CODES)
+  }
+
+
+def press_key(key):
+  code = validate_key(key)
+
+  desktop_session.execute(
+    desktop_session.send_input(
+      "K", code, 1
+    )
+  )
+
+  return {
+    "key": key,
+    "status": "Key press submitted"
+  }
+
+
+def release_key(key):
+  code = validate_key(key)
+
+  desktop_session.execute(
+    desktop_session.send_input(
+      "K", code, 0
+    )
+  )
+
+  return {
+    "key": key,
+    "status": "Key release submitted"
+  }
+
+
+def tap_key(key):
+  code = validate_key(key)
+
+  desktop_session.execute(
+    desktop_session.perform_key_tap(code)
+  )
+
+  return {
+    "key": key,
+    "status": "Key tap submitted"
+  }
+
+
+def hold_key(key, duration=1.0):
+  code = validate_key(key)
+
+  if not isinstance(duration, (int, float)):
+    raise ValueError("Invalid duration")
+
+  if not 0.01 <= duration <= 10:
+    raise ValueError(
+      "Duration must be between 0.01 and 10 seconds"
+    )
+
+  desktop_session.execute(
+    desktop_session.perform_key_tap(
+      code,
+      duration
+    )
+  )
+
+  return {
+    "key": key,
+    "duration": duration,
+    "status": "Key hold submitted"
+  }
+
+
+def resolve_character(character):
+  if len(character) != 1:
+    raise ValueError("Expected one character")
+
+  special = {
+    " ": "space",
+    "\n": "enter",
+    "\t": "tab"
+  }
+
+  if character in special:
+    return KEY_CODES[special[character]], False
+
+  if "A" <= character <= "Z":
+    return KEY_CODES[character.lower()], True
+
+  if character in SHIFTED_CHARACTERS:
+    key = SHIFTED_CHARACTERS[character]
+
+    return KEY_CODES[key], True
+
+  if character in KEY_CODES:
+    return KEY_CODES[character], False
+
+  raise ValueError(
+    f"Unsupported character: {character!r}"
+  )
+
+
+def type_text(text, interval=0.03):
+  if not isinstance(text, str):
+    raise ValueError("Text must be a string")
+
+  if len(text) > 200:
+    raise ValueError(
+      "Maximum text length is 200 characters"
+    )
+
+  if not 0.01 <= interval <= 0.1:
+    raise ValueError(
+      "Invalid typing interval"
+    )
+
+  sequence = [
+    resolve_character(character)
+    for character in text
+  ]
+
+  desktop_session.execute(
+    desktop_session.perform_typing(
+      sequence,
+      interval
+    )
+  )
+
+  return {
+    "status": "Text input submitted",
+    "characters": len(text)
+  }
+
+# KEYBOARD shortcuts and combinations.
+def validate_key_combination(keys):
+  if not isinstance(keys, (list, tuple)):
+    raise ValueError(
+      "Keys must be a list or tuple"
+    )
+
+  if not 2 <= len(keys) <= 5:
+    raise ValueError(
+      "A combination must contain 2 to 5 keys"
+    )
+
+  codes = [
+    validate_key(key)
+    for key in keys
+  ]
+
+  if len(codes) != len(set(codes)):
+    raise ValueError(
+      "Duplicate keys are not allowed"
+    )
+
+  return codes
+
+
+def hotkey(*keys):
+  codes = validate_key_combination(keys)
+
+  desktop_session.execute(
+    desktop_session.perform_hotkey(codes)
+  )
+
+  return {
+    "keys": list(keys),
+    "combination": "+".join(keys),
+    "status": "Keyboard shortcut submitted"
+  }
+
+
+def key_combination(combination):
+  if not isinstance(combination, str):
+    raise ValueError(
+      "Combination must be a string"
+    )
+
+  keys = [
+    key.strip().lower()
+    for key in combination.split("+")
+  ]
+
+  if not all(keys):
+    raise ValueError(
+      "Invalid keyboard combination"
+    )
+
+  return hotkey(*keys)
+
+
+# HOT_KYES
+def copy():
+  return hotkey("ctrl", "c")
+
+def paste():
+  return hotkey("ctrl", "v")
+
+def cut():
+  return hotkey("ctrl", "x")
+
+def undo():
+  return hotkey("ctrl", "z")
+
+def redo():
+  return hotkey("ctrl", "shift", "z")
+
+def select_all():
+  return hotkey("ctrl", "a")
+
+def save():
+  return hotkey("ctrl", "s")
+
+def find():
+  return hotkey("ctrl", "f")
+
+# BROWSER TAB management.
+def new_tab():
+  return hotkey("ctrl", "t")
+
+def close_tab():
+  return hotkey("ctrl", "w")
+
+def reopen_tab():
+  return hotkey("ctrl", "shift", "t")
+
+def next_tab():
+  return hotkey("ctrl", "tab")
+
+def previous_tab():
+  return hotkey("ctrl", "shift", "tab")
+
+# GNOME shortcuts.
+def switch_application():
+  return hotkey("super", "tab")
+
+def open_activities():
+  return tap_key("super")
+
+def open_screenshot_tool():
+  return tap_key("print_screen")
+
+
+def validate_drag_duration(duration):
+  if type(duration) not in (int, float):
+    raise ValueError("Invalid drag duration")
+
+  if not 0.1 <= duration <= 5:
+    raise ValueError(
+      "Drag duration must be between 0.1 and 5 seconds"
+    )
+
+  return float(duration)
+
+
+def generate_mouse_path(
+  x1, y1, x2, y2, duration
+):
+  monitors = list_monitors()
+
+  steps = max(1, int(duration * 60))
+
+  points = [(x1, y1)]
+
+  for step in range(1, steps + 1):
+    progress = step / steps
+
+    progress = progress * progress * (
+      3 - 2 * progress
+    )
+
+    x = round(
+      x1 + (x2 - x1) * progress
+    )
+
+    y = round(
+      y1 + (y2 - y1) * progress
+    )
+
+    points.append((x, y))
+
+  for x, y in points:
+    valid = any(
+      monitor["x"] <= x <
+      monitor["x"] + monitor["width"]
+
+      and
+
+      monitor["y"] <= y <
+      monitor["y"] + monitor["height"]
+
+      for monitor in monitors
+    )
+
+    if not valid:
+      raise ValueError(
+        f"Drag path leaves the desktop at ({x}, {y})"
+      )
+
+  return points[1:]
+
+
+def click_at(x, y, button="left"):
+  x = int(x)
+  y = int(y)
+
+  validate_coordinates(x, y)
+
+  code = validate_button(button)
+
+  desktop_session.execute(
+    desktop_session.perform_click_at(
+      x, y, code
+    )
+  )
+
+  return {
+    "x": x,
+    "y": y,
+    "button": button,
+    "status": "Click submitted"
+  }
+
+
+def double_click_at(x, y, button="left"):
+  x = int(x)
+  y = int(y)
+
+  validate_coordinates(x, y)
+
+  code = validate_button(button)
+
+  desktop_session.execute(
+    desktop_session.perform_click_at(
+      x, y, code, count=2
+    )
+  )
+
+  return {
+    "x": x,
+    "y": y,
+    "button": button,
+    "status": "Double click submitted"
+  }
+
+
+def right_click_at(x, y):
+  return click_at(x, y, "right")
+
+
+def middle_click_at(x, y):
+  return click_at(x, y, "middle")
+
+
+def drag_and_drop(
+  x1,
+  y1,
+  x2,
+  y2,
+  duration=1.0,
+  button="left"
+):
+  x1 = int(x1)
+  y1 = int(y1)
+  x2 = int(x2)
+  y2 = int(y2)
+
+  validate_coordinates(x1, y1)
+  validate_coordinates(x2, y2)
+
+  duration = validate_drag_duration(
+    duration
+  )
+
+  code = validate_button(button)
+
+  return desktop_session.execute(
+    desktop_session.perform_drag(
+      x1,
+      y1,
+      x2,
+      y2,
+      code,
+      duration
+    )
+  )
+
+
+def drag_mouse(
+  x,
+  y,
+  duration=1.0,
+  button="left"
+):
+  x = int(x)
+  y = int(y)
+
+  validate_coordinates(x, y)
+
+  duration = validate_drag_duration(
+    duration
+  )
+
+  code = validate_button(button)
+
+  return desktop_session.execute(
+    desktop_session.perform_drag(
+      None,
+      None,
+      x,
+      y,
+      code,
+      duration
+    )
+  )
+
+
+def drag_relative(
+  dx,
+  dy,
+  duration=1.0,
+  button="left"
+):
+  dx = int(dx)
+  dy = int(dy)
+
+  duration = validate_drag_duration(
+    duration
+  )
+
+  code = validate_button(button)
+
+  return desktop_session.execute(
+    desktop_session.perform_drag(
+      None,
+      None,
+      dx,
+      dy,
+      code,
+      duration,
+      relative=True
+    )
+  )
+
+
+def select_region(
+  x1,
+  y1,
+  x2,
+  y2,
+  duration=0.8
+):
+  result = drag_and_drop(
+    x1,
+    y1,
+    x2,
+    y2,
+    duration=duration,
+    button="left"
+  )
+
+  result["status"] = (
+    "Region selection gesture submitted"
+  )
+
+  return result
 
 atexit.register(cleanup_desktop)
