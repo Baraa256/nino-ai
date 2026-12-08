@@ -5,6 +5,7 @@ import uuid
 import math
 import os
 import time
+import logging
 
 from dbus_next import Message, MessageType, Variant
 from dbus_next.aio import MessageBus
@@ -27,13 +28,11 @@ POINTER = 2
 
 REQUESTED_DEVICES = KEYBOARD | POINTER
 REQUEST_TIMEOUT = 120
-
 MOUSE_BUTTONS = {
   "left": 272,
   "right": 273,
   "middle": 274
 }
-
 KEY_CODES = {
   "escape": 1,
 
@@ -140,7 +139,6 @@ KEY_CODES = {
   "super": 125,
   "right_super": 126
 }
-
 KEY_ALIASES = {
   "esc": "escape",
   "return": "enter",
@@ -158,7 +156,6 @@ KEY_ALIASES = {
   "spacebar": "space",
   "capslock": "caps_lock"
 }
-
 SHIFTED_CHARACTERS = {
   "!": "1",
   "@": "2",
@@ -182,6 +179,25 @@ SHIFTED_CHARACTERS = {
   "?": "/",
   "~": "`"
 }
+logger = logging.getLogger("nino.desktop")
+INPUT_OPERATION_TIMEOUT = 45
+
+
+class DesktopControlError(RuntimeError):
+  pass
+
+
+class DesktopPermissionError(DesktopControlError):
+  pass
+
+
+class DesktopBackendError(DesktopControlError):
+  pass
+
+
+class DesktopOperationTimeout(DesktopControlError):
+  pass
+
 
 class DesktopSession:
   def __init__(self):
@@ -198,6 +214,13 @@ class DesktopSession:
     self.eis_process = None
     self.eis_attempted = False
     self.motion_lock = asyncio.Lock()
+
+    self.input_blocked = True
+    self.stopping = False
+    self.starting = False
+
+    self.operation_lock = asyncio.Lock()
+    self.close_lock = asyncio.Lock()
 
   def _run_loop(self):
     self.loop = asyncio.new_event_loop()
@@ -244,13 +267,38 @@ class DesktopSession:
     self.session = None
     self.devices = 0
     self.active = False
+    self.input_blocked = True
 
     self.bus = await MessageBus(
       negotiate_unix_fd=True
     ).connect()
 
+    reply = await self.bus.call(
+      Message(
+        destination="org.freedesktop.DBus",
+        path="/org/freedesktop/DBus",
+        interface="org.freedesktop.DBus",
+        member="AddMatch",
+        signature="s",
+        body=[
+          "type='signal',"
+          "sender='org.freedesktop.portal.Desktop',"
+          "interface='org.freedesktop.portal.Session',"
+          "member='Closed'"
+        ]
+      )
+    )
+
+    if reply.message_type == MessageType.ERROR:
+      self.bus.disconnect()
+      self.bus = None
+
+      raise DesktopControlError(
+        "Could not subscribe to portal signals"
+      )
+
     self.bus.add_message_handler(
-      self._handle_session_event
+      self.handle_session_closed
     )
 
   def _handle_session_event(self, message):
@@ -359,6 +407,39 @@ class DesktopSession:
       self.bus.remove_message_handler(handler)
 
   async def start(self):
+    if self.stopping or self.starting:
+      raise DesktopControlError(
+        "Desktop session is changing state"
+      )
+
+    if self.operation_lock.locked():
+      raise DesktopControlError(
+        "Previous desktop operation is still running"
+      )
+
+    if self.active and self.input_blocked:
+      raise DesktopControlError(
+        "Stop desktop control before restarting"
+      )
+
+    self.starting = True
+
+    try:
+      result = await self._start_impl()
+
+      if self.active:
+        self.input_blocked = False
+
+        logger.info(
+          "Desktop control authorized"
+        )
+
+      return result
+
+    finally:
+      self.starting = False
+
+  async def _start_impl(self):
     if (
       self.active
       and self.bus
@@ -440,6 +521,24 @@ class DesktopSession:
     }
 
   async def close(self):
+    self.input_blocked = True
+
+    async with self.close_lock:
+      self.stopping = True
+
+      try:
+        result = await self._close_impl()
+
+        logger.info(
+          "Desktop control session closed"
+        )
+
+        return result
+
+      finally:
+        self.stopping = False
+
+  async def _close_impl(self):
     await self.close_eis()
     
     session = self.session
@@ -530,6 +629,19 @@ class DesktopSession:
           stdout=asyncio.subprocess.PIPE
         )
       )
+
+      if self.input_blocked or not self.active:
+        await self.close_eis()
+
+        raise DesktopPermissionError(
+          "Session stopped during backend connection"
+        )
+
+      asyncio.create_task(
+        self.watch_backend(
+          self.eis_process
+        )
+      )
     finally:
       for fd in reply.unix_fds:
         os.close(fd)
@@ -544,33 +656,72 @@ class DesktopSession:
       return
 
     if process.returncode is None:
-      process.terminate()
-
       try:
+        process.terminate()
+
         await asyncio.wait_for(
           process.wait(),
           timeout=2
         )
 
       except asyncio.TimeoutError:
-        process.kill()
+        try:
+          process.kill()
+
+        except ProcessLookupError:
+          pass
+
         await process.wait()
 
+      except ProcessLookupError:
+        await process.wait()
+
+    logger.info(
+      "Native input backend stopped"
+    )
+
   async def _send_input(self, mode, x, y):
+    if not self.active or self.input_blocked:
+      raise DesktopPermissionError(
+        "Desktop control is not available"
+      )
+
     await self.connect_eis()
 
+    if self.input_blocked or not self.active:
+      raise DesktopPermissionError(
+        "Desktop control has stopped"
+      )
+
     command = f"{mode} {x} {y}\n"
+
     process = self.eis_process
 
+    if process is None:
+      raise DesktopBackendError(
+        "Input backend unavailable"
+      )
+
     for _ in range(40):
-      if not self.active:
-        raise RuntimeError(
-          "Desktop control session ended"
+      if not self.active or self.input_blocked:
+        raise DesktopPermissionError(
+          "Desktop control has stopped"
+        )
+
+      if process.returncode is not None:
+        self.input_blocked = True
+
+        raise DesktopBackendError(
+          "Input backend disconnected"
         )
 
       try:
         process.stdin.write(command.encode())
-        await process.stdin.drain()
+
+        await asyncio.wait_for(
+          process.stdin.drain(),
+          timeout=3
+        )
 
         response = await asyncio.wait_for(
           process.stdout.readline(),
@@ -579,20 +730,32 @@ class DesktopSession:
 
       except (
         asyncio.TimeoutError,
-        BrokenPipeError,
-        ConnectionResetError
+        OSError,
+        asyncio.CancelledError
       ) as error:
+        self.input_blocked = True
+
         if process.returncode is None:
-          process.kill()
+          try:
+            process.kill()
+          except ProcessLookupError:
+            pass
 
-        await process.wait()
+        logger.warning(
+          "Native input communication interrupted"
+        )
 
-        raise RuntimeError(
-          "Input backend failed. Restart desktop control."
+        if isinstance(error, asyncio.CancelledError):
+          raise
+
+        raise DesktopBackendError(
+          "Input backend communication failed"
         ) from error
 
       if not response:
-        raise RuntimeError(
+        self.input_blocked = True
+
+        raise DesktopBackendError(
           "Native input backend disconnected"
         )
 
@@ -601,18 +764,28 @@ class DesktopSession:
       if response == "OK":
         return
 
+      if mode == "Q" and response.startswith("STATE "):
+        _, keys, buttons = response.split()
+
+        return {
+          "held_keys": int(keys),
+          "held_buttons": int(buttons)
+        }
+
       if response != "UNAVAILABLE":
-        raise RuntimeError(response)
+        raise DesktopControlError(response)
 
       await asyncio.sleep(0.05)
 
-    raise RuntimeError(
+    raise DesktopControlError(
       "Requested input capability unavailable"
     )
 
   async def send_input(self, mode, x, y):
     async with self.motion_lock:
-      await self._send_input(mode, x, y)
+      return await self._send_input(
+        mode, x, y
+      )
 
   async def send_motion(self, mode, x, y):
     await self.send_input(mode, x, y)
@@ -859,6 +1032,141 @@ class DesktopSession:
         "status": "Drag operation submitted"
       }
 
+  async def run_input_operation(self, coroutine):
+    if not self.active or self.input_blocked:
+      coroutine.close()
+
+      raise DesktopPermissionError(
+        "Start desktop control first"
+      )
+
+    if self.operation_lock.locked():
+      coroutine.close()
+
+      raise DesktopControlError(
+        "Another desktop operation is running"
+      )
+
+    async with self.operation_lock:
+      try:
+        return await asyncio.wait_for(
+          coroutine,
+          timeout=INPUT_OPERATION_TIMEOUT
+        )
+
+      except asyncio.TimeoutError as error:
+        logger.warning(
+          "Desktop operation timed out"
+        )
+
+        await self.close()
+
+        raise DesktopOperationTimeout(
+          "Desktop operation exceeded its time limit"
+        ) from error
+
+      except DesktopBackendError:
+        logger.error(
+          "Desktop backend failed"
+        )
+
+        await self.close()
+        raise
+
+      except asyncio.CancelledError:
+        await self.close()
+        raise
+
+  def execute_input(self, coroutine):
+    return self.execute(
+      self.run_input_operation(coroutine)
+    )
+
+  async def perform_smooth_move(
+    self, x, y, duration
+  ):
+    async with self.motion_lock:
+      position = await asyncio.to_thread(
+        get_mouse_position
+      )
+
+      points = await asyncio.to_thread(
+        generate_mouse_path,
+        position["x"],
+        position["y"],
+        x,
+        y,
+        duration
+      )
+
+      await self._follow_mouse_path(
+        points, duration
+      )
+
+      await self._move_pointer_verified(x, y)
+
+      return {
+        "status": "Smooth movement submitted",
+        "position": {"x": x, "y": y}
+      }
+
+  async def emergency_stop(self):
+    self.input_blocked = True
+
+    logger.warning(
+      "Emergency desktop stop requested"
+    )
+
+    await self.close()
+
+    return {
+      "status": "Emergency stop completed",
+      "active": False
+    }
+
+  async def watch_backend(self, process):
+    await process.wait()
+
+    if self.eis_process is not process:
+      return
+
+    if self.stopping:
+      return
+
+    self.input_blocked = True
+
+    logger.warning(
+      "Native input backend disconnected"
+    )
+
+    await self.close()
+
+  def handle_session_closed(self, message):
+    if message.message_type != MessageType.SIGNAL:
+      return
+
+    if message.interface != (
+      "org.freedesktop.portal.Session"
+    ):
+      return
+
+    if message.member != "Closed":
+      return
+
+    if message.path != self.session:
+      return
+
+    self.input_blocked = True
+
+    logger.warning(
+      "Desktop permission session revoked"
+    )
+
+    if not self.stopping:
+      asyncio.create_task(
+        self.close()
+      )
+
 desktop_session = DesktopSession()
 
 
@@ -904,6 +1212,17 @@ def cleanup_desktop():
 
     desktop_session.thread.join(timeout=2)
 
+
+def emergency_stop():
+  return desktop_session.execute(
+    desktop_session.emergency_stop()
+  )
+
+
+def get_desktop_control_status():
+  return desktop_session.status()
+
+
 # MOUSE device actions.
 def get_mouse_position():
   result = call_nino_desktop("GetPointer")
@@ -941,7 +1260,7 @@ def move_mouse(x, y):
 
   validate_coordinates(x, y)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.send_motion("A", x, y)
   )
 
@@ -956,7 +1275,7 @@ def move_mouse_relative(dx, dy):
   dx = int(dx)
   dy = int(dy)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.send_motion("R", dx, dy)
   )
 
@@ -973,54 +1292,15 @@ def move_mouse_smooth(x, y, duration=0.5):
 
   validate_coordinates(x, y)
 
-  if not 0.05 <= duration <= 10:
-    raise ValueError("Invalid movement duration")
+  duration = validate_drag_duration(
+    duration
+  )
 
-  position = get_mouse_position()
-
-  start_x = position["x"]
-  start_y = position["y"]
-
-  steps = max(1, int(duration * 60))
-  points = []
-
-  for step in range(1, steps + 1):
-    progress = step / steps
-
-    progress = progress * progress * (
-      3 - 2 * progress
+  return desktop_session.execute_input(
+    desktop_session.perform_smooth_move(
+      x, y, duration
     )
-
-    current_x = round(
-      start_x + (x - start_x) * progress
-    )
-
-    current_y = round(
-      start_y + (y - start_y) * progress
-    )
-
-    validate_coordinates(current_x, current_y)
-
-    points.append((current_x, current_y))
-
-  start_time = time.monotonic()
-
-  for step, (current_x, current_y) in enumerate(points, 1):
-    move_mouse(current_x, current_y)
-
-    remaining = (
-      start_time + duration * step / steps
-      - time.monotonic()
-    )
-
-    if remaining > 0:
-      time.sleep(remaining)
-
-  return {
-    "status": "Smooth movement submitted",
-    "target": {"x": x, "y": y},
-    "position": get_mouse_position()
-  }
+  )
 
 
 def validate_button(button):
@@ -1040,7 +1320,7 @@ def validate_button(button):
 def mouse_press(button="left"):
   code = validate_button(button)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.send_input(
       "B", code, 1
     )
@@ -1055,7 +1335,7 @@ def mouse_press(button="left"):
 def mouse_release(button="left"):
   code = validate_button(button)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.send_input(
       "B", code, 0
     )
@@ -1070,7 +1350,7 @@ def mouse_release(button="left"):
 def click_mouse(button="left"):
   code = validate_button(button)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.perform_click(code)
   )
 
@@ -1084,7 +1364,7 @@ def click_mouse(button="left"):
 def double_click(button="left"):
   code = validate_button(button)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.perform_click(
       code,
       count=2
@@ -1122,7 +1402,7 @@ def scroll_mouse(dx=0, dy=0):
       "status": "No scrolling requested"
     }
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.send_input(
       "S",
       dx * 120,
@@ -1200,7 +1480,7 @@ def list_supported_keys():
 def press_key(key):
   code = validate_key(key)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.send_input(
       "K", code, 1
     )
@@ -1215,7 +1495,7 @@ def press_key(key):
 def release_key(key):
   code = validate_key(key)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.send_input(
       "K", code, 0
     )
@@ -1230,7 +1510,7 @@ def release_key(key):
 def tap_key(key):
   code = validate_key(key)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.perform_key_tap(code)
   )
 
@@ -1251,7 +1531,7 @@ def hold_key(key, duration=1.0):
       "Duration must be between 0.01 and 10 seconds"
     )
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.perform_key_tap(
       code,
       duration
@@ -1313,7 +1593,7 @@ def type_text(text, interval=0.03):
     for character in text
   ]
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.perform_typing(
       sequence,
       interval
@@ -1353,7 +1633,7 @@ def validate_key_combination(keys):
 def hotkey(*keys):
   codes = validate_key_combination(keys)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.perform_hotkey(codes)
   )
 
@@ -1502,7 +1782,7 @@ def click_at(x, y, button="left"):
 
   code = validate_button(button)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.perform_click_at(
       x, y, code
     )
@@ -1524,7 +1804,7 @@ def double_click_at(x, y, button="left"):
 
   code = validate_button(button)
 
-  desktop_session.execute(
+  desktop_session.execute_input(
     desktop_session.perform_click_at(
       x, y, code, count=2
     )
@@ -1568,7 +1848,7 @@ def drag_and_drop(
 
   code = validate_button(button)
 
-  return desktop_session.execute(
+  return desktop_session.execute_input(
     desktop_session.perform_drag(
       x1,
       y1,
@@ -1597,7 +1877,7 @@ def drag_mouse(
 
   code = validate_button(button)
 
-  return desktop_session.execute(
+  return desktop_session.execute_input(
     desktop_session.perform_drag(
       None,
       None,
@@ -1624,7 +1904,7 @@ def drag_relative(
 
   code = validate_button(button)
 
-  return desktop_session.execute(
+  return desktop_session.execute_input(
     desktop_session.perform_drag(
       None,
       None,
@@ -1658,5 +1938,52 @@ def select_region(
   )
 
   return result
+
+
+def release_all_inputs():
+  desktop_session.execute_input(
+    desktop_session.send_input(
+      "U", 0, 0
+    )
+  )
+
+  return {
+    "status": "Input release submitted"
+  }
+
+
+def get_input_state():
+  return desktop_session.execute_input(
+    desktop_session.send_input(
+      "Q", 0, 0
+    )
+  )
+
+
+def format_desktop_error(error):
+  if isinstance(error, DesktopPermissionError):
+    code = "PERMISSION_ERROR"
+
+  elif isinstance(error, DesktopBackendError):
+    code = "BACKEND_ERROR"
+
+  elif isinstance(error, DesktopOperationTimeout):
+    code = "TIMEOUT"
+
+  elif isinstance(error, ValueError):
+    code = "INVALID_ARGUMENT"
+
+  elif isinstance(error, DesktopControlError):
+    code = "DESKTOP_CONTROL_ERROR"
+
+  else:
+    code = "UNKNOWN_ERROR"
+
+  return {
+    "success": False,
+    "error": code,
+    "message": str(error)
+  }
+
 
 atexit.register(cleanup_desktop)

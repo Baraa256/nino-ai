@@ -304,6 +304,65 @@ static const char *keyboard_key(
   return "OK";
 }
 
+static void release_all_inputs(struct ei *ei) {
+  for (int key = KEY_MAX; key > 0; key--) {
+    struct ei_device *device = held_keys[key];
+
+    if (!device)
+      continue;
+
+    ei_device_keyboard_key(
+      device, key, false
+    );
+
+    ei_device_frame(device, ei_now(ei));
+
+    held_keys[key] = NULL;
+  }
+
+  const uint32_t buttons[] = {
+    BTN_LEFT,
+    BTN_RIGHT,
+    BTN_MIDDLE
+  };
+
+  for (int i = 0; i < 3; i++) {
+    struct ei_device *device = held_buttons[i];
+
+    if (!device)
+      continue;
+
+    ei_device_button_button(
+      device, buttons[i], false
+    );
+
+    ei_device_frame(device, ei_now(ei));
+
+    held_buttons[i] = NULL;
+  }
+}
+
+static void print_input_state(void) {
+  int keys = 0;
+  int buttons = 0;
+
+  for (int i = 1; i <= KEY_MAX; i++) {
+    if (held_keys[i])
+      keys++;
+  }
+
+  for (int i = 0; i < 3; i++) {
+    if (held_buttons[i])
+      buttons++;
+  }
+
+  printf(
+    "STATE %d %d\n",
+    keys,
+    buttons
+  );
+}
+
 int main(int argc, char **argv) {
   if (argc != 2)
     return 1;
@@ -423,6 +482,15 @@ int main(int argc, char **argv) {
               )
             );
             break;
+
+        case 'U':
+          release_all_inputs(ei);
+          puts("OK");
+          break;
+
+        case 'Q':
+          print_input_state();
+          break;
 
         default:
           puts("INVALID");

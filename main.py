@@ -1,6 +1,21 @@
 import asyncio
+import logging
 
 from core.assistant import Assistant
+from tools.desktop import stop_desktop_control
+
+
+logging.basicConfig(
+  level=logging.INFO,
+  format=(
+    "%(asctime)s | "
+    "%(levelname)s | "
+    "%(name)s | "
+    "%(message)s"
+  )
+)
+
+logger = logging.getLogger("nino.main")
 
 
 async def main():
@@ -16,4 +31,11 @@ if __name__ == "__main__":
     print("\nNino stopped.")
 
   except Exception as e:
-    print("Error:", e)
+    logger.exception("Application error: %s", e)
+
+  finally:
+    try:
+      stop_desktop_control()
+
+    except Exception as e:
+      logger.error("Desktop cleanup failed: %s", e)
