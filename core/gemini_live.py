@@ -11,7 +11,7 @@ from tools.system import (
   GET_CURRENT_TIME
 )
 from tools.applications import register_application_tools
-
+from tools.desktop import register_desktop_tools
 
 load_dotenv()
 
@@ -36,6 +36,7 @@ class GeminiLive:
     )
 
     register_application_tools(self.registry)
+    register_desktop_tools(self.registry)
       
     self.config = {
       "response_modalities": ["AUDIO"],

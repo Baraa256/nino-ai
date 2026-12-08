@@ -15,6 +15,8 @@ from tools.applications import (
   list_monitors,
   require_wayland
 )
+from functools import wraps
+from tools.applications import list_windows
 
 
 PORTAL_DEST = "org.freedesktop.portal.Desktop"
@@ -1985,5 +1987,486 @@ def format_desktop_error(error):
     "message": str(error)
   }
 
+
+# ----------------------------------------------
+def get_focused_window():
+  result = list_windows()
+
+  if isinstance(result, dict):
+    result = result.get("windows", [])
+
+  if not isinstance(result, list):
+    raise DesktopControlError(
+      "Unexpected window information"
+    )
+
+  for window in result:
+    focused = (
+      window.get("focus")
+      or window.get("focused")
+      or window.get("is_focused")
+    )
+
+    if focused:
+      return window
+
+  raise DesktopControlError(
+    "Could not identify the focused window"
+  )
+
+
+def verify_focused_window(window_id):
+  window = get_focused_window()
+
+  actual_id = window.get("id")
+
+  if actual_id is None:
+    actual_id = window.get("window_id")
+
+  if actual_id is None:
+    raise DesktopControlError(
+      "Focused window has no identifier"
+    )
+
+  if str(actual_id) != str(window_id):
+    raise DesktopControlError(
+      "The expected window is not focused"
+    )
+
+  return window
+
+
+def desktop_tool(function, require_focus=False):
+  def wrapper(**arguments):
+    try:
+      if require_focus:
+        window_id = arguments.pop(
+          "expected_window_id", None
+        )
+
+        if window_id is None:
+          raise ValueError(
+            "Expected window ID is required"
+          )
+
+        verify_focused_window(window_id)
+
+      result = function(**arguments)
+
+      return {
+        "success": True,
+        "result": result
+      }
+
+    except Exception as error:
+      return format_desktop_error(error)
+
+  wrapper.__name__ = function.__name__
+
+  return wrapper
+
+
+# Registeration Process.
+def register_desktop_tools(registry):
+
+  def register(
+    function,
+    description,
+    parameters=None,
+    optional=None,
+    require_focus=False
+  ):
+    parameters = dict(parameters or {})
+    optional = set(optional or [])
+
+    if require_focus:
+      parameters["expected_window_id"] = {
+        "type": "STRING",
+        "description": (
+          "ID of the intended focused window"
+        )
+      }
+
+    declaration = {
+      "name": function.__name__,
+      "description": description
+    }
+
+    if parameters:
+      declaration["parameters"] = {
+        "type": "OBJECT",
+        "properties": parameters,
+        "required": [
+          name for name in parameters
+          if name not in optional
+        ]
+      }
+
+    registry.register(
+      desktop_tool(function, require_focus),
+      declaration
+    )
+
+  string = {"type": "STRING"}
+
+  integer = {"type": "INTEGER"}
+
+  number = {"type": "NUMBER"}
+
+  button = {
+    "type": "STRING",
+    "enum": ["left", "right", "middle"]
+  }
+
+  coordinates = {
+    "x": integer,
+    "y": integer
+  }
+
+  drag_coordinates = {
+    "x1": integer,
+    "y1": integer,
+    "x2": integer,
+    "y2": integer
+  }
+
+  # Methods to register.
+  register(
+    start_desktop_control,
+    "Start an authorized Wayland desktop control session "
+    "when explicitly requested by the user"
+  )
+
+  register(
+    stop_desktop_control,
+    "Stop the active desktop control session"
+  )
+
+  register(
+    get_desktop_control_status,
+    "Get the desktop control session status"
+  )
+
+  register(
+    emergency_stop,
+    "Immediately stop desktop input and close the session"
+  )
+
+  register(
+    release_all_inputs,
+    "Release all held keyboard keys and mouse buttons"
+  )
+
+  register(
+    get_input_state,
+    "Get the number of held keys and mouse buttons"
+  )
+
+  # Register information and movement tools
+  register(
+    get_focused_window,
+    "Get the currently focused application window"
+  )
+
+  register(
+    get_mouse_position,
+    "Get the current cursor coordinates"
+  )
+
+  register(
+    move_mouse,
+    "Move the cursor to absolute desktop coordinates",
+    coordinates
+  )
+
+  register(
+    move_mouse_relative,
+    "Move the cursor relative to its current position",
+    {
+      "dx": integer,
+      "dy": integer
+    }
+  )
+
+  register(
+    move_mouse_smooth,
+    "Move the cursor smoothly to a desktop position",
+    {
+      **coordinates,
+      "duration": number
+    },
+    optional=["duration"]
+  )
+
+  # Register mouse buttons and clicking
+  register(
+    click_mouse,
+    "Click at the current cursor position",
+    {"button": button},
+    optional=["button"],
+    require_focus=True
+  )
+
+  register(
+    double_click,
+    "Double click at the current cursor position",
+    {"button": button},
+    optional=["button"],
+    require_focus=True
+  )
+
+  register(
+    right_click,
+    "Right click at the current cursor position",
+    require_focus=True
+  )
+
+  register(
+    middle_click,
+    "Middle click at the current cursor position",
+    require_focus=True
+  )
+
+  register(
+    mouse_press,
+    "Press and hold a mouse button only when requested",
+    {"button": button},
+    optional=["button"],
+    require_focus=True
+  )
+
+  register(
+    mouse_release,
+    "Release a previously held mouse button",
+    {"button": button},
+    optional=["button"]
+  )
+
+  # Register coordinate-based clicking
+  register(
+    click_at,
+    "Click at known desktop coordinates",
+    {
+      **coordinates,
+      "button": button
+    },
+    optional=["button"],
+    require_focus=True
+  )
+
+  register(
+    double_click_at,
+    "Double click at known desktop coordinates",
+    {
+      **coordinates,
+      "button": button
+    },
+    optional=["button"],
+    require_focus=True
+  )
+
+  register(
+    right_click_at,
+    "Right click at known desktop coordinates",
+    coordinates,
+    require_focus=True
+  )
+
+  register(
+    middle_click_at,
+    "Middle click at known desktop coordinates",
+    coordinates,
+    require_focus=True
+  )
+
+  # Register scrolling tools
+  register(
+    scroll_mouse,
+    "Scroll horizontally or vertically",
+    {
+      "dx": integer,
+      "dy": integer
+    },
+    optional=["dx", "dy"],
+    require_focus=True
+  )
+
+  register(
+    scroll_up,
+    "Scroll upward by a number of wheel steps",
+    {"amount": integer},
+    optional=["amount"],
+    require_focus=True
+  )
+
+  register(
+    scroll_down,
+    "Scroll downward by a number of wheel steps",
+    {"amount": integer},
+    optional=["amount"],
+    require_focus=True
+  )
+
+  register(
+    scroll_left,
+    "Scroll horizontally to the left",
+    {"amount": integer},
+    optional=["amount"],
+    require_focus=True
+  )
+
+  register(
+    scroll_right,
+    "Scroll horizontally to the right",
+    {"amount": integer},
+    optional=["amount"],
+    require_focus=True
+  )
+
+  # Register keyboard tools
+  register(
+    list_supported_keys,
+    "List supported keyboard keys and aliases"
+  )
+
+  register(
+    press_key,
+    "Press and hold a keyboard key when explicitly requested",
+    {"key": string},
+    require_focus=True
+  )
+
+  register(
+    release_key,
+    "Release a previously held keyboard key",
+    {"key": string}
+  )
+
+  register(
+    tap_key,
+    "Press and release a keyboard key",
+    {"key": string},
+    require_focus=True
+  )
+
+  register(
+    hold_key,
+    "Hold a keyboard key for a specified duration",
+    {
+      "key": string,
+      "duration": number
+    },
+    optional=["duration"],
+    require_focus=True
+  )
+
+  register(
+    type_text,
+    "Type up to 200 supported ASCII characters into "
+    "the focused application using the English US layout",
+    {
+      "text": string,
+      "interval": number
+    },
+    optional=["interval"],
+    require_focus=True
+  )
+
+  register(
+    key_combination,
+    "Execute a keyboard shortcut such as Ctrl+C or Alt+Tab",
+    {"combination": string},
+    require_focus=True
+  )
+
+  # Register drag-and-drop tools
+  register(
+    drag_and_drop,
+    "Drag from known source coordinates to known "
+    "destination coordinates",
+    {
+      **drag_coordinates,
+      "duration": number,
+      "button": button
+    },
+    optional=["duration", "button"],
+    require_focus=True
+  )
+
+  register(
+    drag_mouse,
+    "Drag from the current cursor position "
+    "to known destination coordinates",
+    {
+      **coordinates,
+      "duration": number,
+      "button": button
+    },
+    optional=["duration", "button"],
+    require_focus=True
+  )
+
+  register(
+    drag_relative,
+    "Drag relative to the current cursor position",
+    {
+      "dx": integer,
+      "dy": integer,
+      "duration": number,
+      "button": button
+    },
+    optional=["duration", "button"],
+    require_focus=True
+  )
+
+  register(
+    select_region,
+    "Select a region by dragging between known coordinates",
+    {
+      **drag_coordinates,
+      "duration": number
+    },
+    optional=["duration"],
+    require_focus=True
+  )
+
+  # Register convenience shortcuts
+  shortcuts = [
+    (copy, "Copy selected content"),
+    (paste, "Paste clipboard content"),
+    (cut, "Cut selected content"),
+    (undo, "Undo the previous action"),
+    (redo, "Redo the previous action"),
+    (select_all, "Select all content"),
+    (save, "Save the active document"),
+    (find, "Open the search interface"),
+    (new_tab, "Open a new browser tab"),
+    (close_tab, "Close the active browser tab"),
+    (reopen_tab, "Reopen a recently closed tab"),
+    (next_tab, "Switch to the next tab"),
+    (previous_tab, "Switch to the previous tab")
+  ]
+
+  for function, description in shortcuts:
+    register(
+      function,
+      description,
+      require_focus=True
+    )
+
+  register(
+    switch_application,
+    "Switch between open applications using a GNOME shortcut"
+  )
+
+  register(
+    open_activities,
+    "Open the GNOME Activities overview"
+  )
+
+  register(
+    open_screenshot_tool,
+    "Open the GNOME screenshot interface"
+  )
 
 atexit.register(cleanup_desktop)
