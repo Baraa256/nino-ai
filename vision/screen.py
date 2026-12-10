@@ -39,7 +39,7 @@ from .exceptions import ScreenTimeoutError
 from .models import ScreenFrame
 from .session import ScreenSession
 from .capture import Gst, GstVideo, validate_capture_timeout
-
+from .processing import process_frame
 
 screen_session = ScreenSession()
 
@@ -328,6 +328,38 @@ def get_screen_stream_status():
   return screen_session.execute(
     screen_session.streamer.get_status(), timeout=DBUS_TIMEOUT
   )
+
+
+def get_processed_screen_frame(
+  node_id=None,
+  max_width=DEFAULT_IMAGE_WIDTH,
+  quality=DEFAULT_JPEG_QUALITY,
+  region=None,
+  max_height=None
+):
+  frame = capture_screen(
+    node_id=node_id
+  )
+
+  processed = process_frame(
+    frame,
+    max_width,
+    quality,
+    region,
+    max_height
+  )
+
+  status = get_screen_status()
+
+  if (
+    not status["active"]
+    or status["session_handle"] != frame.session_handle
+  ):
+    raise ScreenSessionError(
+      "Screen session changed during processing"
+    )
+
+  return processed
 
 
 atexit.register(screen_session.shutdown)
