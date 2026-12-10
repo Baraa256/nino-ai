@@ -37,6 +37,7 @@ from .exceptions import (
   ScreenSessionError,
   ScreenTimeoutError,
 )
+from .streaming import ScreenStreamer
 
 
 class ScreenSession:
@@ -55,6 +56,7 @@ class ScreenSession:
     self.thread_lock = threading.Lock()
     self.ready = threading.Event()
     self.capture_backend = ScreenCapture(self)
+    self.streamer = ScreenStreamer(self)
 
   def run_loop(self):
     self.loop = asyncio.new_event_loop()
@@ -595,6 +597,8 @@ class ScreenSession:
   def reset_session(self):
     self.active = False
 
+    self.streamer.cancel_now()
+
     try:
       self.capture_backend.close_capture_pipeline()
 
@@ -720,7 +724,9 @@ class ScreenSession:
         self.capture_backend.latest_frame.metadata()
         if self.capture_backend.latest_frame is not None
         else None
-      )
+      ),
+
+      "streaming": self.streamer.status()
     }
 
   async def get_status(self):

@@ -283,4 +283,51 @@ def save_screenshot(
   }
 
 
+def start_screen_stream(fps=DEFAULT_CAPTURE_FPS, node_id=None):
+  require_screen_environment()
+
+  if not get_screen_status()["active"]:
+    raise ScreenSessionError("Start screen sharing before streaming")
+  
+  return screen_session.execute(
+    screen_session.streamer.start(fps, node_id), timeout=DBUS_TIMEOUT
+  )
+
+
+def stop_screen_stream():
+  if screen_session.thread is None:
+    return screen_session.streamer.status()
+  
+  return screen_session.execute(
+    screen_session.streamer.stop(), timeout=DBUS_TIMEOUT
+  )
+
+
+def pause_screen_stream():
+  if not get_screen_status()["active"]:
+    raise ScreenSessionError("Screen sharing is not active")
+  
+  return screen_session.execute(
+    screen_session.streamer.pause(), timeout=CAPTURE_START_TIMEOUT + 5
+  )
+
+
+def resume_screen_stream():
+  if not get_screen_status()["active"]:
+    raise ScreenSessionError("Screen sharing is not active")
+  
+  return screen_session.execute(
+    screen_session.streamer.resume(), timeout=DBUS_TIMEOUT
+  )
+
+
+def get_screen_stream_status():
+  if screen_session.thread is None:
+    return screen_session.streamer.status()
+  
+  return screen_session.execute(
+    screen_session.streamer.get_status(), timeout=DBUS_TIMEOUT
+  )
+
+
 atexit.register(screen_session.shutdown)
