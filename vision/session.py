@@ -38,6 +38,7 @@ from .exceptions import (
   ScreenTimeoutError,
 )
 from .streaming import ScreenStreamer
+from .ocr import OCREngine
 
 
 class ScreenSession:
@@ -57,6 +58,7 @@ class ScreenSession:
     self.ready = threading.Event()
     self.capture_backend = ScreenCapture(self)
     self.streamer = ScreenStreamer(self)
+    self.ocr_engine = OCREngine()
 
   def run_loop(self):
     self.loop = asyncio.new_event_loop()
@@ -596,7 +598,7 @@ class ScreenSession:
 
   def reset_session(self):
     self.active = False
-
+    self.ocr_engine.reset()
     self.streamer.cancel_now()
 
     try:

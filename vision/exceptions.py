@@ -30,3 +30,35 @@ class ScreenGeometryError(ScreenError):
 
 class CoordinateMappingError(ScreenGeometryError):
   pass
+
+
+class OCRError(ScreenError):
+  pass
+
+
+class OCRTimeoutError(OCRError):
+  pass
+
+
+class OCRBusyError(OCRError):
+  pass
+
+
+class ObservationError(ScreenError):
+  pass
+
+
+class ObservationTimeoutError(ObservationError):
+  pass
+
+
+class ObservationBusyError(ObservationError):
+  pass
+
+
+class ObservationCancelledError(ObservationError):
+  pass
+
+
+class StaleFrameError(ObservationError):
+  pass

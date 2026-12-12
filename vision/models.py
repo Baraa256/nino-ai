@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from PIL import Image
+from enum import StrEnum
 
 
 @dataclass
@@ -176,4 +177,108 @@ class StreamGeometry:
 
       "scale_x": self.scale_x,
       "scale_y": self.scale_y
+    }
+
+
+@dataclass(frozen=True)
+class OCRWord:
+  text: str
+  confidence: float
+  bounds: Rectangle
+  line: tuple[int, int, int, int]
+  word_index: int
+
+  def metadata(self):
+    return {"text": self.text, "confidence": self.confidence,
+            "bounds": self.bounds.metadata()}
+
+
+@dataclass(frozen=True)
+class OCRMatch:
+  text: str
+  bounds: Rectangle
+  confidence: float
+
+  def metadata(self):
+    return {"text": self.text, "confidence": self.confidence,
+            "bounds": self.bounds.metadata()}
+
+
+@dataclass(frozen=True)
+class OCRResult:
+  frame_id: str
+  node_id: int
+  session_handle: str
+  monotonic_timestamp: float
+  source_width: int
+  source_height: int
+  region: Rectangle
+  language: str
+  words: tuple[OCRWord, ...]
+  cached: bool
+  elapsed_ms: float
+
+  @property
+  def text(self):
+    lines = {}
+
+    for word in self.words:
+      lines.setdefault(word.line, []).append(word.text)
+    
+    return "\n".join(" ".join(words) for words in lines.values())
+
+  def metadata(self):
+    return {"frame_id": self.frame_id, "node_id": self.node_id,
+            "source_width": self.source_width, "source_height": self.source_height,
+            "region": self.region.metadata(), "language": self.language,
+            "text": self.text, "words": [word.metadata() for word in self.words],
+            "cached": self.cached, "elapsed_ms": self.elapsed_ms}
+
+
+class ObservationMode(StrEnum):
+  DISABLED = "disabled"
+  ON_DEMAND = "on_demand"
+  PASSIVE = "passive"
+  ACTIVE = "active"
+  INTERACTION = "interaction"
+  VERIFICATION = "verification"
+
+
+@dataclass(frozen=True)
+class ObservationResult:
+  frame: ScreenFrame
+  mode: ObservationMode
+
+  reused: bool
+  age_ms: float
+  elapsed_ms: float
+
+  def metadata(self):
+    return {
+      "frame": self.frame.metadata(),
+      "mode": self.mode.value,
+      "reused": self.reused,
+      "age_ms": self.age_ms,
+      "elapsed_ms": self.elapsed_ms
+    }
+
+
+@dataclass(frozen=True)
+class ObservationStatus:
+  mode: ObservationMode
+  node_id: int | None
+
+  observations: int
+  captures: int
+  cache_hits: int
+  failures: int
+
+  def metadata(self):
+    return {
+      "mode": self.mode.value,
+      "node_id": self.node_id,
+      "observations": self.observations,
+      "captures": self.captures,
+      "cache_hits": self.cache_hits,
+      "failures": self.failures
     }

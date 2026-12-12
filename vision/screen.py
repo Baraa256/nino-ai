@@ -3,41 +3,8 @@
 import os
 import atexit
 from pathlib import Path
-from .config import PORTAL_DEST
-from .config import PORTAL_PATH
-from .config import SCREENCAST_INTERFACE
-from .config import REQUEST_INTERFACE
-from .config import SESSION_INTERFACE
-from .config import SOURCE_MONITOR
-from .config import SOURCE_WINDOW
-from .config import SOURCE_VIRTUAL
-from .config import CURSOR_HIDDEN
-from .config import CURSOR_EMBEDDED
-from .config import CURSOR_METADATA
-from .config import REQUEST_TIMEOUT
-from .config import CAPTURE_TIMEOUT
-from .config import DEFAULT_CAPTURE_FPS
-from .config import DEFAULT_TRANSMISSION_FPS
-from .config import DEFAULT_IMAGE_WIDTH
-from .config import DEFAULT_JPEG_QUALITY
-from .config import DBUS_DEST
-from .config import DBUS_PATH
-from .config import DBUS_INTERFACE
-from .config import PROPERTIES_INTERFACE
-from .config import DBUS_TIMEOUT
-from .config import SESSION_START_TIMEOUT
-from .config import SESSION_STOP_TIMEOUT
-from .config import CAPTURE_START_TIMEOUT
-from .config import CAPTURE_POLL_INTERVAL
-from .config import SCREENSHOT_FORMATS
-from .exceptions import ScreenCaptureError
-from .exceptions import ScreenSessionError
-from .exceptions import ScreenError
-from .exceptions import ScreenPermissionError
-from .exceptions import ScreenBackendError
-from .exceptions import ScreenTimeoutError
-from .exceptions import ScreenGeometryError
-from .exceptions import CoordinateMappingError
+from .config import *
+from .exceptions import *
 from .models import ScreenFrame
 from .session import ScreenSession
 from .capture import Gst, GstVideo, validate_capture_timeout
@@ -50,6 +17,12 @@ from .geometry import (
   processed_to_desktop,
   get_monitor_layout_signature,
   validate_monitor_layout
+)
+from .ocr import find_text
+from .observation import (
+  ObservationManager,
+  compare_observations,
+  wait_for_change
 )
 
 
@@ -134,6 +107,8 @@ def start_screen_sharing(
 
 
 def stop_screen_sharing():
+  observation_manager.reset()
+
   if screen_session.thread is None:
     return screen_session.status()
 
@@ -437,6 +412,90 @@ def map_screen_coordinates(
     "frame_id": processed_frame.frame_id,
     "monitor_index": geometry.monitor_index
   }
+
+
+def recognize_screen_text(
+  region=None,
+  language=OCR_DEFAULT_LANGUAGE,
+  psm=OCR_DEFAULT_PSM,
+  min_confidence=OCR_MIN_CONFIDENCE,
+  timeout=OCR_TIMEOUT,
+  node_id=None
+):
+  frame = capture_screen(node_id=node_id)
+  result = screen_session.ocr_engine.recognize(
+    frame, region, language, psm, min_confidence, timeout
+  )
+  status = get_screen_status()
+  if not status["active"] or status["session_handle"] != frame.session_handle:
+    screen_session.ocr_engine.reset()
+    raise ScreenSessionError("Screen session changed during OCR")
+  return result
+
+
+def extract_text(**kwargs):
+  return recognize_screen_text(**kwargs).text
+
+
+def find_screen_text(query, *, case_sensitive=False, **kwargs):
+  result = recognize_screen_text(**kwargs)
+  return result, find_text(result, query, case_sensitive=case_sensitive)
+
+
+observation_manager = ObservationManager(
+  capture=capture_screen,
+  latest_frame=get_latest_frame,
+  screen_status=get_screen_status,
+
+  start_stream=start_screen_stream,
+  stop_stream=stop_screen_stream,
+  stream_status=get_screen_stream_status
+)
+
+
+def set_observation_mode(mode, node_id=None):
+  return observation_manager.set_mode(
+    mode,
+    node_id
+  ).metadata()
+
+
+def get_observation_status():
+  return observation_manager.get_status().metadata()
+
+
+def observe_screen(
+  *,
+  force=False,
+  max_age=OBSERVATION_MAX_FRAME_AGE,
+  timeout=OBSERVATION_TIMEOUT
+):
+  return observation_manager.observe(
+    force=force,
+    max_age=max_age,
+    timeout=timeout
+  )
+
+
+def wait_for_screen_change(
+  baseline,
+  timeout=OBSERVATION_TIMEOUT,
+  threshold=OBSERVATION_CHANGE_THRESHOLD,
+  interval=OBSERVATION_POLL_INTERVAL
+):
+  return wait_for_change(
+    observation_manager,
+    baseline,
+    timeout,
+    threshold,
+    interval
+  )
+
+
+def stop_observation():
+  return set_observation_mode(
+    "disabled"
+  )
 
 
 atexit.register(screen_session.shutdown)
