@@ -36,10 +36,22 @@ from .exceptions import ScreenError
 from .exceptions import ScreenPermissionError
 from .exceptions import ScreenBackendError
 from .exceptions import ScreenTimeoutError
+from .exceptions import ScreenGeometryError
+from .exceptions import CoordinateMappingError
 from .models import ScreenFrame
 from .session import ScreenSession
 from .capture import Gst, GstVideo, validate_capture_timeout
 from .processing import process_frame
+from .geometry import (
+  get_monitor_geometries,
+  get_monitor_geometry,
+  get_window_geometry,
+  build_stream_geometry,
+  processed_to_desktop,
+  get_monitor_layout_signature,
+  validate_monitor_layout
+)
+
 
 screen_session = ScreenSession()
 
@@ -360,6 +372,71 @@ def get_processed_screen_frame(
     )
 
   return processed
+
+
+def get_screen_stream_geometry():
+  frame = get_latest_frame()
+
+  status = get_screen_status()
+
+  if (
+    not status["active"]
+    or status["session_handle"]
+    != frame.session_handle
+  ):
+    raise ScreenSessionError(
+      "Screen session changed"
+    )
+
+  for stream in status["streams"]:
+    if stream["node_id"] == frame.node_id:
+      return build_stream_geometry(
+        frame,
+        stream,
+        get_monitor_geometries()
+      )
+
+  raise CoordinateMappingError(
+    "Authorized stream not found"
+  )
+
+
+def map_screen_coordinates(
+  processed_frame,
+  x,
+  y
+):
+  signature = get_monitor_layout_signature()
+
+  geometry = get_screen_stream_geometry()
+
+  point = processed_to_desktop(
+    processed_frame,
+    geometry,
+    x,
+    y
+  )
+
+  validate_monitor_layout(signature)
+
+  status = get_screen_status()
+
+  if (
+    not status["active"]
+    or status["session_handle"]
+    != processed_frame.session_handle
+  ):
+    raise ScreenSessionError(
+      "Screen session changed"
+    )
+
+  return {
+    "x": point[0],
+    "y": point[1],
+    "node_id": geometry.node_id,
+    "frame_id": processed_frame.frame_id,
+    "monitor_index": geometry.monitor_index
+  }
 
 
 atexit.register(screen_session.shutdown)

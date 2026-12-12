@@ -22,3 +22,11 @@ class ScreenTimeoutError(ScreenError):
 
 class ScreenBackendError(ScreenError):
   pass
+
+
+class ScreenGeometryError(ScreenError):
+  pass
+
+
+class CoordinateMappingError(ScreenGeometryError):
+  pass

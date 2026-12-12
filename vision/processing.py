@@ -1,7 +1,6 @@
 """Pure image processing and bounded visual frame selection."""
 import math
 import time
-from dataclasses import dataclass
 from io import BytesIO
 
 import numpy as np
@@ -12,6 +11,7 @@ from .config import (
   DEFAULT_TRANSMISSION_FPS, FRAME_CHANGE_THRESHOLD,
   FRAME_REFRESH_INTERVAL
 )
+from .models import ProcessedFrame
 
 
 def _image(image):
@@ -90,26 +90,6 @@ def detect_screen_change(before, after, threshold=FRAME_CHANGE_THRESHOLD):
   if _image(before).size != _image(after).size:
     return True
   return compare_frames(before, after) >= threshold
-
-
-@dataclass(frozen=True)
-class ProcessedFrame:
-  frame_id: str
-  node_id: int
-  session_handle: str
-  source_width: int
-  source_height: int
-  width: int
-  height: int
-  origin_x: int
-  origin_y: int
-  region_width: int
-  region_height: int
-  mime_type: str
-  data: bytes
-
-  def metadata(self):
-    return {key: value for key, value in vars(self).items() if key not in ('data', 'session_handle')} | {'encoded_bytes': len(self.data)}
 
 
 def process_frame(frame, max_width=DEFAULT_IMAGE_WIDTH, quality=DEFAULT_JPEG_QUALITY, region=None, max_height=None):
